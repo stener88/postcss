@@ -4,7 +4,7 @@ import { SourceNode } from 'source-map-js'
 import { test } from 'uvu'
 import { equal, is } from 'uvu/assert'
 
-import { Input } from '../lib/postcss.js'
+import { Input, parse, Rule } from '../lib/postcss.js'
 
 function urlOf(file: string): string {
   return pathToFileURL(join(__dirname, file)).toString()
@@ -102,6 +102,26 @@ test('origin() returns source position with source map', () => {
     line: 1,
     url: urlOf('b.css')
   })
+})
+
+test('maps plugin error ranges past a BOM only on the first line', () => {
+  let node = new SourceNode(null, null, null, [
+    '\uFEFF',
+    new SourceNode(1, 0, 'a.scss', 'a{'),
+    new SourceNode(2, 2, 'a.scss', 'content:"é"'),
+    new SourceNode(3, 0, 'a.scss', '}\n'),
+    new SourceNode(4, 0, 'a.scss', 'b'),
+    new SourceNode(4, 2, 'a.scss', '{}')
+  ])
+  let { code, map } = node.toStringWithSourceMap({ file: 'a.css' })
+  let root = parse(code, { from: 'a.css', map: { prev: map } })
+  let error = (root.first as Rule).first!.error('Test')
+  equal([error.line, error.column], [2, 3])
+  equal([error.endLine, error.endColumn], [3, 1])
+  is(error.input?.column, 3)
+  is(error.input?.offset, 2)
+  let next = root.last!.error('Test')
+  equal([next.line, next.column], [4, 1])
 })
 
 test('origin() does not mix undefined and null when end position is unmapped', () => {

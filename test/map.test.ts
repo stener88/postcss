@@ -9,7 +9,11 @@ import {
 } from 'fs'
 import { restoreAll, spyOn } from 'nanospy'
 import { join, parse, resolve } from 'path'
-import { SourceMapConsumer, SourceMapGenerator } from 'source-map-js'
+import {
+  SourceMapConsumer,
+  SourceMapGenerator,
+  SourceNode
+} from 'source-map-js'
 import { pathToFileURL } from 'url'
 import { test } from 'uvu'
 import { equal, is, match, type } from 'uvu/assert'
@@ -211,6 +215,88 @@ test('changes previous source map', () => {
     name: null,
     source: 'a.css'
   })
+})
+
+test('composes a compressed Sass map that counts the leading BOM', () => {
+  let sass = new SourceNode(null, null, null, [
+    '\uFEFF',
+    new SourceNode(1, 0, 'a.scss', '.a{'),
+    new SourceNode(2, 2, 'a.scss', 'color:red}'),
+    new SourceNode(4, 0, 'a.scss', '.b{'),
+    new SourceNode(5, 2, 'a.scss', 'content:"é"'),
+    new SourceNode(6, 0, 'a.scss', '}')
+  ])
+  let { code, map } = sass.toStringWithSourceMap({ file: 'a.css' })
+  let result = postcss([() => {}]).process(code, {
+    from: 'a.css',
+    map: { annotation: false, prev: map },
+    to: 'b.css'
+  })
+  is(result.css, code)
+  let css = code.slice(1)
+  let output = new SourceMapConsumer(result.map.toJSON())
+  equal(output.sources, ['a.scss'])
+  for (let [generated, line, column] of [
+    [css.indexOf('.a'), 1, 0],
+    [css.indexOf('color'), 2, 2],
+    [css.indexOf('.b'), 4, 0],
+    [css.indexOf('content'), 5, 2],
+    [css.lastIndexOf('}'), 6, 0]
+  ]) {
+    let original = { column, line, source: 'a.scss' }
+    equal(output.originalPositionFor({ column: generated, line: 1 }), {
+      ...original,
+      name: null
+    })
+    is(output.generatedPositionFor(original).column, generated)
+  }
+})
+
+test('counts the BOM only in the previous map on the first line', () => {
+  let css = '\uFEFFa{b:c}d{}\ne{}'
+  let sass = new SourceNode()
+  for (let i = 0; i < css.length; i++) {
+    sass.add(new SourceNode(i + 1, 0, 'a.scss', css[i]))
+  }
+  let { map: prev } = sass.toStringWithSourceMap({ file: 'a.css' })
+
+  for (let plugins of [[], [() => {}]]) {
+    let result = postcss(plugins).process(css, {
+      from: 'a.css',
+      map: { annotation: false, prev }
+    })
+    is(result.css, css)
+    let map = new SourceMapConsumer(result.map.toJSON())
+    is(map.originalPositionFor({ column: 0, line: 1 }).line, 2)
+    is(map.originalPositionFor({ column: 6, line: 1 }).line, 8)
+    is(map.originalPositionFor({ column: 0, line: 2 }).line, 12)
+    is(map.originalPositionFor({ column: 2, line: 2 }).line, 14)
+  }
+})
+
+test('copies a mapping that covers both the BOM and the first rule', () => {
+  let sass = new SourceNode(1, 0, 'a.scss', '\uFEFFa{}')
+  let { code, map } = sass.toStringWithSourceMap({ file: 'a.css' })
+  let result = postcss().process(code, {
+    from: 'a.css',
+    map: { annotation: false, prev: map }
+  })
+  let output = consumer(result.map)
+  is(output.originalPositionFor({ column: 0, line: 1 }).source, 'a.scss')
+})
+
+test('maps to the BOM-free source content without a previous map', () => {
+  let css = 'a{color:red}'
+  let result = postcss([() => {}]).process('\uFEFF' + css, {
+    from: 'a.css',
+    map: { annotation: false }
+  })
+  is(result.css, '\uFEFF' + css)
+  let map = consumer(result.map)
+  equal(map.sourcesContent, [css])
+  is(map.originalPositionFor({ column: 0, line: 1 }).column, 0)
+  let column = css.indexOf('color')
+  is(map.originalPositionFor({ column, line: 1 }).column, column)
 })
 
 test('adds source map annotation', () => {
