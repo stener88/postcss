@@ -9,7 +9,11 @@ import {
 } from 'fs'
 import { restoreAll, spyOn } from 'nanospy'
 import { join, parse, resolve } from 'path'
-import { SourceMapConsumer, SourceMapGenerator } from 'source-map-js'
+import {
+  SourceMapConsumer,
+  SourceMapGenerator,
+  SourceNode
+} from 'source-map-js'
 import { pathToFileURL } from 'url'
 import { test } from 'uvu'
 import { equal, is, match, type } from 'uvu/assert'
@@ -211,6 +215,52 @@ test('changes previous source map', () => {
     name: null,
     source: 'a.css'
   })
+})
+
+test('composes a compressed Sass map that counts the leading BOM', () => {
+  let sass = new SourceNode(null, null, null, [
+    '\uFEFF',
+    new SourceNode(1, 0, 'a.scss', '.a{'),
+    new SourceNode(2, 2, 'a.scss', 'color:red}'),
+    new SourceNode(4, 0, 'a.scss', '.b{'),
+    new SourceNode(5, 2, 'a.scss', 'content:"é"'),
+    new SourceNode(6, 0, 'a.scss', '}')
+  ])
+  let { code, map } = sass.toStringWithSourceMap({ file: 'a.css' })
+  let result = postcss([() => {}]).process(code, {
+    from: 'a.css',
+    map: { annotation: false, prev: map },
+    to: 'b.css'
+  })
+  is(result.css, code)
+  let output = new SourceMapConsumer(result.map.toJSON())
+  equal(output.sources, ['a.scss'])
+  for (let [generated, line, column] of [
+    [code.indexOf('.a'), 1, 0],
+    [code.indexOf('color'), 2, 2],
+    [code.indexOf('.b'), 4, 0],
+    [code.indexOf('content'), 5, 2],
+    [code.lastIndexOf('}'), 6, 0]
+  ]) {
+    let original = { column, line, source: 'a.scss' }
+    equal(output.originalPositionFor({ column: generated, line: 1 }), {
+      ...original,
+      name: null
+    })
+    is(output.generatedPositionFor(original).column, generated)
+  }
+})
+
+test('maps to the BOM-free source content without a previous map', () => {
+  let css = 'a{color:red}'
+  let result = postcss([() => {}]).process('\uFEFF' + css, {
+    from: 'a.css',
+    map: { annotation: false }
+  })
+  let map = consumer(result.map)
+  equal(map.sourcesContent, [css])
+  let column = result.css.indexOf('color')
+  is(map.originalPositionFor({ column, line: 1 }).column, css.indexOf('color'))
 })
 
 test('adds source map annotation', () => {
